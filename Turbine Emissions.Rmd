@@ -1,0 +1,333 @@
+---
+title: "Turbine Emissions"
+author: "Jason Villa"
+date: "2026-03-04"
+output: html_document
+---
+Preface: This dataset was downloaded from Kaggle and cleaned up in SQL. 'Null' values were hardcoded into the dataset and replaced with the mean of the respective columns. There were also negative numbers involved which were turned into 0s as it is not possible to have negative numbers for emission output, turbine energy yield, and other variables. I used an outer join to b
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(carData)
+library(GGally)
+library(tidyverse)
+library(plotly)
+library(car)
+library(corrplot)
+library(MASS)
+library(ggplot2)
+library(cowplot)
+library(readr)
+library(dplyr)
+gas_turbine <- read_csv("gt_full.csv")
+
+turbine <- gas_turbine %>%
+  dplyr::select(AT, AP, AH, AFDP, GTEP, TIT, TAT, TEY, CDP, CO, NOX)
+```
+
+```{r}
+str(turbine)
+summary(turbine)
+
+names(turbine)
+```
+
+```{r}
+corrplot(cor(turbine[,-6]) , method = "number")
+```
+
+```{r}
+NO_model <- lm(NOX ~ AT + AP + AH + AFDP + GTEP + TIT + TAT + CDP + TEY,
+  data = turbine)
+
+summary(NO_model)
+```
+
+```{r}
+CO_model <- lm(CO ~ AT + AP + AH + AFDP + GTEP + TIT + TAT + CDP + TEY,
+  data = turbine)
+
+summary(CO_model)
+```
+```{r}
+vif(CO_model)
+vif(NO_model)
+```
+
+
+```{r}
+CO_model_reduced <- lm(CO ~ AT + AP + AH + AFDP,
+  data = turbine)
+summary(CO_model_reduced)
+anova(CO_model_reduced, CO_model)
+```
+
+```{r}
+CO_model_reduced1 <- lm(CO ~ AT + AP + AH + AFDP + TAT,
+  data = turbine)
+summary(CO_model_reduced1)
+anova(CO_model_reduced1, CO_model)
+```
+
+```{r}
+CO_model_reduced2 <- lm(CO ~ AT + AP + AH + AFDP + TAT + GTEP,
+  data = turbine)
+summary(CO_model_reduced2)
+anova(CO_model_reduced2, CO_model)
+```
+TEY is the actual energy output of the turbine, and CDP is the pressure required to achieve that output. Both are fundamentally driven by the physical inputs we are already measuring (Turbine Inlet Temperature - TIT, and Exhaust Pressure - GTEP). Including them alongside the core engine parameters creates severe multicollinearity because they are essentially proxy measurements of the exact same physical state. Dropping them stabilizes our coefficient estimates.
+
+```{r}
+CO_model_reduced3 <- lm(CO ~ AT + AP + AH + AFDP + TIT + TAT + GTEP,
+  data = turbine)
+summary(CO_model_reduced3)
+anova(CO_model_reduced3, CO_model)
+```
+
+```{r}
+NO_model_reduced <- lm(NOX ~ AT + AP + AH + AFDP + TIT + TAT + GTEP,
+  data = turbine)
+summary(NO_model_reduced)
+anova(NO_model_reduced, NO_model)
+```
+
+```{r}
+NO_model_reduced1 <- lm(NOX ~ AT + AP + AH + AFDP + TAT + GTEP,
+  data = turbine)
+summary(NO_model_reduced1)
+anova(NO_model_reduced1, NO_model)
+```
+
+```{r}
+NO_model_reduced2 <- lm(NOX ~ AT + AP + AH + AFDP,
+  data = turbine)
+summary(NO_model_reduced2)
+anova(NO_model_reduced2, NO_model)
+```
+
+```{r}
+NO_model_reduced3 <- lm(NOX ~ AT + AP + AH + AFDP + TAT,
+  data = turbine)
+summary(NO_model_reduced3)
+anova(NO_model_reduced3, NO_model)
+```
+
+```{r}
+vif(CO_model_reduced3)
+vif(NO_model_reduced)
+```
+
+
+```{r NOX-diagnostics, echo=FALSE}
+par(mfrow = c(2, 2))
+plot(NO_model_reduced)
+par(mfrow = c(1, 1))
+```
+Top Left - The red line is relatively flat, which is good (it means the relationship is roughly linear). However, the spread of the points (the "cloud") gets much wider as the fitted values increase from left to right. This "fan shape" indicates heteroscedasticity—meaning the variance of your errors is not constant.
+
+Q-Q - heavily skewed to the right. indictating not normally distributed
+
+Bottom left - The red line is angled upwards, and the points fan out as you move to the right. This confirms the diagnosis from the first plot: you have severe heteroscedasticity.
+
+Bottom right - Don't appear to have any points to be crossing the cook's distance threshold so not severe outlier influence
+
+```{r}
+NO_model_log <- lm(log(NOX) ~ AT + AP + AH + AFDP + TIT + TAT + GTEP, data = turbine)
+
+summary(NO_model_log)
+
+par(mfrow = c(2, 2))
+plot(NO_model_log)
+par(mfrow = c(1, 1))
+```
+
+```{r}
+cooks_d <- cooks.distance(NO_model_log)
+
+dfb <- dfbetas(NO_model_log)
+
+dff <- dffits(NO_model_log)
+
+cov_r <- covratio(NO_model_log)
+
+head(cooks_d)
+head(dfb)
+head(dff)
+head(cov_r)
+```
+
+
+```{r}
+n <- nobs(NO_model_log)
+p <- length(coef(NO_model_log))
+
+# 2. Calculate the specific thresholds
+thresh_cooks <- 4 / n
+thresh_dfbetas <- 2 / sqrt(n)
+thresh_dffits <- 2 * sqrt(p / n)
+thresh_cov_lower <- 1 - (3 * p / n)
+thresh_cov_upper <- 1 + (3 * p / n)
+
+# 3. Identify influential points using Cook's Distance (as an example)
+# This returns the row numbers where Cook's D exceeds the threshold
+influential_rows <- which(cooks.distance(NO_model_log) > thresh_cooks)
+
+# 4. Create a new dataframe containing ONLY the influential outliers
+turbine_outliers <- turbine[influential_rows, ]
+
+# 5. View the first few rows of these outliers
+head(turbine_outliers)
+```
+
+```{r}
+plot(NO_model_log, which = 4, col = "darkblue", main = "Cook's Distance for Log(NOX) Model")
+# Add a conservative reference line
+abline(h = 0.5, col = "red", lty = 2)
+```
+
+
+```{r}
+new_readings <- data.frame(
+  AT = 20.5, 
+  AP = 1013.2, 
+  AH = 65.0, 
+  AFDP = 4.1, 
+  TIT = 1085.0, 
+  TAT = 545.0, 
+  GTEP = 24.5
+)
+
+log_pred <- predict(NO_model_log, newdata = new_readings)
+
+actual_NOX_pred <- exp(log_pred)
+
+print(actual_NOX_pred)
+```
+
+```{r}
+log_interval <- predict(NO_model_log, newdata = new_readings, interval = "prediction", level = 0.95)
+
+actual_interval <- exp(log_interval)
+
+print(actual_interval)
+```
+
+```{r CO-diagnostics, echo=FALSE}
+par(mfrow = c(2, 2))
+plot(CO_model_reduced3)
+par(mfrow = c(1, 1))
+```
+
+
+```{r}
+CO_model_log <- lm(log(CO) ~ AT + AP + AH + AFDP + TIT + TAT + GTEP,
+  data = turbine)
+summary(CO_model_log)
+
+par(mfrow = c(2, 2))
+plot(CO_model_log)
+par(mfrow = c(1, 1))
+```
+Carbon Monoxide (CO) emissions in gas turbines are a product of incomplete combustion. Combustion efficiency is highly dependent on the interplay between temperature (TIT) and pressure (GTEP). The effect of increasing temperature on reducing CO emissions is likely fundamentally different at low pressures versus high pressures. The interaction term captures this complex, non-linear thermodynamic relationship, which improves the model's predictive accuracy beyond treating them as isolated variables.
+
+```{r}
+CO_model_log3 <- lm(log(CO) ~ TIT * GTEP + AT + AP + AH + 
+                      AFDP + TAT,
+                    data = turbine)
+par(mfrow = c(2, 2))
+plot(CO_model_log3)
+par(mfrow = c(1, 1))
+```
+```{r}
+cooks_d_co <- cooks.distance(CO_model_log3)
+
+dfb_co <- dfbetas(CO_model_log3)
+
+dff_co <- dffits(CO_model_log3)
+
+cov_r_co <- covratio(CO_model_log3)
+
+head(cooks_d_co)
+head(dfb_co)
+head(dff_co)
+head(cov_r_co)
+```
+
+
+
+```{r}
+n <- nobs(CO_model_log3)
+p <- length(coef(CO_model_log3))
+
+thresh_cooks_CO <- 4 / n
+thresh_dfbetas_CO <- 2 / sqrt(n)
+thresh_dffits_CO <- 2 * sqrt(p / n)
+thresh_cov_lower_CO <- 1 - (3 * p / n)
+thresh_cov_upper_CO <- 1 + (3 * p / n)
+
+influential_rows <- which(cooks.distance(CO_model_log3) > thresh_cooks_CO)
+
+turbine_outliers <- turbine[influential_rows, ]
+
+head(turbine_outliers)
+```
+
+```{r}
+plot(CO_model_log3, which = 4, col = "darkblue", main = "Cook's Distance for Log(CO) Model")
+abline(h = 0.5, col = "red", lty = 2)
+```
+
+
+```{r}
+new_readings <- data.frame(
+  AT = 20.5, 
+  AP = 1013.2, 
+  AH = 65.0, 
+  AFDP = 4.1, 
+  TIT = 1085.0, 
+  TAT = 545.0, 
+  GTEP = 24.5
+)
+log_pred <- predict(CO_model_log3, newdata = new_readings)
+
+actual_CO_pred <- exp(log_pred)
+
+print(actual_CO_pred)
+```
+
+```{r}
+log_interval_CO <- predict(CO_model_log, newdata = new_readings, interval = "prediction", level = 0.95)
+
+actual_interval_CO <- exp(log_interval_CO)
+
+print(actual_interval_CO)
+```
+
+
+
+```{r}
+par(mfrow = c(2, 2))
+plot(CO_model_reduced)
+par(mfrow = c(1, 1))
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
